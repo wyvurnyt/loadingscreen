@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>earth’s loading screen</title>
+<style>
+  :root {
+    --page: #ffffff;
+    --box: #f8f9fa;
+    --line: #c8ccd1;
+    --text: #202122;
+    --link: #3366cc;
+    --track: #dbe6fb;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--page);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    padding: 24px;
+  }
+
+  /* The box is sized in JS to match the image, so padding is equal on every side. */
+  .thumb {
+    background: var(--box);
+    border: 1px solid var(--line);
+    padding: 8px;
+    opacity: 0;
+    transition: opacity .5s ease;
+    cursor: default;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .thumb.visible { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { .thumb { transition: none; } }
+
+  .thumb img {
+    -webkit-user-drag: none;
+    user-drag: none;
+    display: block;
+    border: 1px solid var(--line);
+    background: #fff;
+  }
+  .caption {
+    font-size: 1.05rem;
+    line-height: 1.45;
+    padding: 10px 4px 4px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  #loading {
+    position: fixed;
+    left: 28px;
+    bottom: 22px;
+    font-size: 2.25rem;
+    line-height: 1;
+    color: var(--text);
+    cursor: default;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #loading .d { opacity: 0; animation: 1.6s steps(1, end) infinite; }
+  #loading .d1 { animation-name: dot1; }
+  #loading .d2 { animation-name: dot2; }
+  #loading .d3 { animation-name: dot3; }
+  @keyframes dot1 { 0% { opacity: 0; } 25% { opacity: 1; } 100% { opacity: 0; } }
+  @keyframes dot2 { 0% { opacity: 0; } 50% { opacity: 1; } 100% { opacity: 0; } }
+  @keyframes dot3 { 0% { opacity: 0; } 75% { opacity: 1; } 100% { opacity: 0; } }
+  .link { color: var(--link); }
+  .link.new { color: #d73333; }
+  .magnify {
+    flex: none;
+    margin-top: 4px;
+    color: var(--text);
+    pointer-events: none;
+  }
+
+</style>
+</head>
+<body>
+<div class="thumb" id="box">
+  <div id="imgSlot"></div>
+  <div class="caption">
+    <span id="captionText"></span>
+    <svg class="magnify" viewBox="0 0 16 11" width="19" height="13" aria-hidden="true" focusable="false">
+      <g stroke="currentColor" stroke-width="1.2">
+        <rect x="4.6" y="0.6" width="10.8" height="6.8" fill="none"/>
+        <rect x="0.6" y="5" width="7.6" height="4.8" style="fill: var(--box)"/>
+      </g>
+    </svg>
+  </div>
+</div>
+
+<div id="loading" aria-hidden="true">Loading<span class="d d1">.</span><span class="d d2">.</span><span class="d d3">.</span></div>
+
+<script>
+const API = "https://en.wikipedia.org/w/api.php";
+const CYCLE_MS = 5000;
+const PREFETCH_AT_MS = 2500;
+const FADE_MS = 500;
+const PAD = 8;          // box padding, equal on all sides
+const BORDER = 1;       // border width of the box and of the image
+
+const box = document.getElementById("box");
+const imgSlot = document.getElementById("imgSlot");
+const captionEl = document.getElementById("captionText");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let current = null;
+
+async function api(params) {
+  const url = API + "?" + new URLSearchParams({ format: "json", origin: "*", ...params });
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("Wikipedia returned " + res.status);
+  return res.json();
+}
+
+// Rebuild a caption keeping bold/italic and link colouring, but with no clickable links.
+function cleanNodes(node) {
+  const frag = document.createDocumentFragment();
+  node.childNodes.forEach(c => {
+    if (c.nodeType === 3) {
+      frag.append(c.textContent);
+    } else if (c.nodeType === 1) {
+      const tag = c.tagName.toLowerCase();
+      if (tag === "a") {
+        const span = document.createElement("span");
+        span.className = "link" + (c.classList.contains("new") ? " new" : "");
+        span.append(cleanNodes(c));
+        frag.append(span);
+      } else if (["i", "b", "em", "strong", "sub", "sup", "small"].includes(tag)) {
+        const el = document.createElement(tag);
+        el.append(cleanNodes(c));
+        frag.append(el);
+      } else {
+        frag.append(cleanNodes(c));
+      }
+    }
+  });
+  return frag;
+}
+
+// Collect every image + caption pair from an article's HTML.
+function extractPairs(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const pairs = [];
+  doc.querySelectorAll("figure, .thumbinner").forEach(node => {
+    const img = node.querySelector("img");
+    const cap = node.querySelector("figcaption, .thumbcaption");
+    if (!img || !cap) return;
+    cap.querySelectorAll(".magnify, style, sup.reference").forEach(n => n.remove());
+    const text = cap.textContent.replace(/\s+/g, " ").trim();
+    const w = parseInt(img.getAttribute("width") || "0", 10);
+    const src = img.getAttribute("src") || "";
+    if (text.length < 8 || w < 100 || !src) return;
+    const original = src.startsWith("//") ? "https:" + src : src;
+    // Wikimedia only serves standard thumbnail sizes; 960px is one of them.
+    const sized = original.replace(/\/(\d+)px-/, "/960px-");
+    const captionNode = document.createElement("span");
+    captionNode.append(cleanNodes(cap));
+    pairs.push({ src: sized, original, caption: text, captionNode });
+  });
+  return pairs;
+}
+
+async function findOne() {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const rnd = await api({ action: "query", list: "random", rnnamespace: "0", rnlimit: "5" });
+    for (const page of rnd.query.random) {
+      const parsed = await api({ action: "parse", page: page.title, prop: "text", redirects: "1", disableeditsection: "1", disabletoc: "1" });
+      const html = parsed.parse && parsed.parse.text && parsed.parse.text["*"];
+      if (!html) continue;
+      const pairs = extractPairs(html);
+      if (pairs.length) {
+        const pick = pairs[Math.floor(Math.random() * pairs.length)];
+        return { ...pick, title: parsed.parse.title };
+      }
+    }
+  }
+  throw new Error("No illustrated article found.");
+}
+
+// Resolve with a fully loaded <img>, trying the original URL if the sized one fails.
+function preload(item) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.alt = item.caption;
+    let fallback = false;
+    img.onload = () => resolve(img);
+    img.onerror = () => {
+      if (!fallback) { fallback = true; img.src = item.original; }
+      else reject(new Error("Image failed to load"));
+    };
+    img.src = item.src;
+  });
+}
+
+// Fetch the next item and its image; keeps trying until it works.
+async function fetchNext() {
+  while (true) {
+    try {
+      const item = await findOne();
+      const img = await preload(item);
+      return { item, img };
+    } catch (e) {
+      await sleep(1000);
+    }
+  }
+}
+
+// Size the image from its own dimensions: pulled toward a share of the screen,
+// but still influenced by its natural size, and kept away from both extremes.
+function layout() {
+  if (!current) return;
+  const { img } = current;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+
+  const targetScale = Math.sqrt((0.26 * vw * vh) / (nw * nh)); // scale that fills ~26% of the screen
+  let s = Math.pow(targetScale, 0.6);                          // 60% toward the target, 40% natural size
+
+  s = Math.max(s, Math.min(260, vw * 0.6) / Math.max(nw, nh)); // never tiny
+
+  const chrome = 2 * (PAD + BORDER) + 2 * BORDER;
+  const maxW = Math.min(vw * 0.9, 900) - chrome - 48;          // never massive
+  const maxH = vh * 0.62;
+  s = Math.min(s, maxW / nw, maxH / nh);
+
+  const dw = Math.round(nw * s), dh = Math.round(nh * s);
+  img.style.width = dw + "px";
+  img.style.height = dh + "px";
+  box.style.width = (dw + 2 * (PAD + BORDER)) + "px";           // equal padding all round
+}
+
+function render(next) {
+  current = next;
+  imgSlot.replaceChildren(next.img);
+  captionEl.replaceChildren(next.item.captionNode);
+  layout();
+}
+
+window.addEventListener("resize", layout);
+
+async function run() {
+  render(await fetchNext());
+  box.classList.add("visible");
+
+  while (true) {
+    await sleep(PREFETCH_AT_MS);
+    const nextPromise = fetchNext();
+    await sleep(CYCLE_MS - PREFETCH_AT_MS);
+    const next = await nextPromise;
+    box.classList.remove("visible");
+    await sleep(FADE_MS);
+    render(next);
+    box.classList.add("visible");
+    }
+}
+
+run();
+</script>
+</body>
+</html>
